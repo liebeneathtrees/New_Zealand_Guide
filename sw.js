@@ -1,4 +1,4 @@
-/* Service worker for the New Zealand Trip Planner (built from the Trip Planner Starter Kit 1.13.0).
+/* Service worker for the New Zealand Trip Planner (built from the Trip Planner Starter Kit 1.20.0).
  *
  * Goal: with no signal, the planner opens, every card,
  * chapter, and trip works, and map areas the visitor looked at or chose to save still show.
@@ -14,11 +14,12 @@
  * that has signal. Trips live in the browser's own storage, not here, so clearing these
  * caches never touches a trip.
  */
-const VERSION = 'v3';  // v1 (October 15, 2026): first offline release. v2 (kit 1.0.0): Esri and OpenTopoMap tiles. v3 (kit 1.11.0): place photos.
+const VERSION = 'v4';  // v1 (October 15, 2026): first offline release. v2 (kit 1.0.0): Esri and OpenTopoMap tiles. v3 (kit 1.11.0): place photos. v4 (kit 1.18.0): Forest Service road files.
 const PREFIX = 'nzl-planner-';
 const SHELL_CACHE = PREFIX + 'shell-' + VERSION;
 const TILE_CACHE = PREFIX + 'tiles-v2';
 const PHOTO_CACHE = PREFIX + 'photos-v1';
+const ROADS_CACHE = PREFIX + 'roads-v1';   // kit 1.18.0: Forest Service road files you have looked at or saved
 const PHOTO_HOST = 'upload.wikimedia.org';
 const MAX_PHOTOS = 400;           // place photos kept (about 50 to 120 KB each)
 const MAX_TILES = 2000;           // total tiles kept (map tiles are roughly 10 to 40 KB each)
@@ -81,7 +82,7 @@ self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     const names = await caches.keys();
     // Older shell caches, and tile caches from earlier map styles, are removed.
-    await Promise.all(names.filter(n => n.startsWith(PREFIX) && n !== SHELL_CACHE && n !== TILE_CACHE && n !== PHOTO_CACHE).map(n => caches.delete(n)));
+    await Promise.all(names.filter(n => n.startsWith(PREFIX) && n !== SHELL_CACHE && n !== TILE_CACHE && n !== PHOTO_CACHE && n !== ROADS_CACHE).map(n => caches.delete(n)));
     await self.clients.claim();
   })());
 });
@@ -174,11 +175,21 @@ async function cachePhotos(urls, port) {
   if (port) port.postMessage({ type: 'PHOTOS_SAVED', saved });
 }
 
+// Forest Service road files (roads/*.json): kept once seen; refreshed in the background when online.
+async function roadsHandler(req) {
+  const cache = await caches.open(ROADS_CACHE);
+  const hit = await cache.match(req, { ignoreSearch: true });
+  const fresh = fetch(req).then(async res => { if (res && res.ok) await putSafe(cache, req, res.clone()); return res; }).catch(() => null);
+  if (hit) { fresh.catch(() => {}); return hit; }
+  return (await fresh) || Response.error();
+}
+
 self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (req.mode === 'navigate' && url.origin === self.location.origin) event.respondWith(networkFirstNavigation(req));
+  else if (url.origin === self.location.origin && /\/roads\/[^/]+\.json$/.test(url.pathname)) event.respondWith(roadsHandler(req));
   else if (isTile(url)) event.respondWith(tileHandler(req));
   else if (url.hostname === PHOTO_HOST) event.respondWith(photoHandler(req));
   else if (url.origin === self.location.origin || STATIC_HOSTS.includes(url.hostname)) event.respondWith(cacheFirstWithRefresh(req));
